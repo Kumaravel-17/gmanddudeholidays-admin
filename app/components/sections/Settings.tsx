@@ -31,8 +31,10 @@ export default function Settings() {
   const importBackup = async (file: File) => {
     try {
       const parsed = JSON.parse(await file.text()) as Partial<AdminData>;
-      if (!parsed.buses || !parsed.bookings || !parsed.settings) throw new Error();
-      setData((d) => ({ ...d, ...parsed }));
+      if (!parsed.settings) throw new Error();
+      // Buses and bookings live in the API, so a backup only restores the local data.
+      const { buses: _b, bookings: _k, ...local } = parsed; // eslint-disable-line @typescript-eslint/no-unused-vars
+      setData((d) => ({ ...d, ...local }));
       setNotice({ tone: 'ok', text: 'Backup restored.' });
     } catch {
       setNotice({ tone: 'error', text: "That file isn't an admin backup." });

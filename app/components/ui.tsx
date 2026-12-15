@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Plus, Search, X } from 'lucide-react';
+import { Inbox, Plus, Search, X } from 'lucide-react';
 
 export function PageHeader({
   title,
@@ -63,8 +63,34 @@ export function Badge({ value, label }: { value: string; label?: string }) {
   return <span className={`badge badge-${badgeTones[value] ?? 'gray'}`}>{label ?? value.toLowerCase()}</span>;
 }
 
-export function Empty({ text }: { text: string }) {
-  return <div className="empty">{text}</div>;
+// Empty state: soft icon badge, optional title, message and action button.
+export function Empty({
+  text,
+  title,
+  icon: Icon = Inbox,
+  action,
+}: {
+  text: string;
+  title?: string;
+  icon?: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center px-6 py-14 text-center animate-fade-in">
+      <div className="relative mb-5 grid size-20 place-items-center">
+        <span className="absolute inset-0 rounded-full bg-brand-100/70" />
+        <span className="absolute inset-2 rounded-full bg-gradient-to-br from-brand-50 to-white ring-1 ring-brand-200" />
+        <span className="relative text-brand-500">
+          <Icon size={30} strokeWidth={1.75} />
+        </span>
+        <span className="absolute -top-1 right-1 size-2.5 rounded-full bg-brand-300" />
+        <span className="absolute bottom-2 -left-1 size-1.5 rounded-full bg-brand-200" />
+      </div>
+      {title && <h3 className="text-lg font-semibold text-zinc-900">{title}</h3>}
+      <p className={`max-w-sm text-sm text-zinc-500 ${title ? 'mt-1.5' : ''}`}>{text}</p>
+      {action && <div className="mt-5 flex flex-wrap justify-center gap-2">{action}</div>}
+    </div>
+  );
 }
 
 export function Modal({
@@ -109,12 +135,14 @@ export function FormModal({
   onSave,
   children,
   wide,
+  saving,
 }: {
   title: string;
   onClose: () => void;
   onSave: () => void;
   children: React.ReactNode;
   wide?: boolean;
+  saving?: boolean;
 }) {
   return (
     <Modal title={title} onClose={onClose} wide={wide}>
@@ -129,8 +157,8 @@ export function FormModal({
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary">
-            Save
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? 'Saving…' : 'Save'}
           </button>
         </div>
       </form>

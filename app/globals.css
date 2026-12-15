@@ -1,5 +1,28 @@
-/* Theme: white surfaces with #D56209 as the single brand accent. Fonts are loaded in layout.tsx. */
+/* Theme: white surfaces with #F47920 as the single brand accent. Fonts are loaded in layout.tsx.
+   Tailwind is used for the dashboard, sidebar and topbar. The older pages still use the classes below;
+   they sit in the "legacy" layer so Tailwind utilities always win over them. */
+@layer theme, base, legacy, components, utilities;
+@import "tailwindcss";
 
+@theme inline {
+  --font-sans: var(--font-montserrat), Arial, Helvetica, sans-serif;
+  --font-serif: var(--font-playfair), Georgia, serif;
+  --color-brand-50: #fff4ec;
+  --color-brand-100: #ffe6d3;
+  --color-brand-200: #fbcfa9;
+  --color-brand-300: #fbbf8a;
+  --color-brand-500: #f47920;
+  --color-brand-600: #d9640f;
+  --color-peach: #fde9d9;
+  --animate-loading-bar: loadingBar 1.2s ease-in-out infinite;
+
+  @keyframes loadingBar {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+}
+
+@layer legacy {
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -7,11 +30,11 @@
 }
 
 :root {
-  --primary: #d56209;
-  --primary-dark: #b84f05;
-  --primary-50: #fff6ef;
-  --primary-100: #fde7d6;
-  --primary-200: #f9cfae;
+  --primary: #f47920;
+  --primary-dark: #d9640f;
+  --primary-50: #fff4ec;
+  --primary-100: #ffe6d3;
+  --primary-200: #fbcfa9;
   --white: #ffffff;
   --gray-50: #fafafa;
   --gray-100: #f4f4f5;
@@ -31,7 +54,7 @@
   --yellow-50: #fefbe8;
   --blue: #1d4ed8;
   --blue-50: #eff4ff;
-  --sidebar-w: 260px;
+  --sidebar-w: 240px;
   --radius-sm: 8px;
   --radius: 12px;
   --radius-lg: 16px;
@@ -764,4 +787,5 @@ textarea.input { resize: vertical; line-height: 1.5; }
 /* Tablets: the grid fills the width, so flatten the tiles to keep the month on one screen */
 @media (min-width: 601px) and (max-width: 1100px) {
   .cal-day { aspect-ratio: 1 / 0.7; }
+}
 }

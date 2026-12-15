@@ -57,11 +57,9 @@ export interface Booking {
   id: string;
   customerName: string;
   phone: string;
-  email?: string;
   busId: string;
   from: string;
   to: string;
-  passengers: number;
   date: string; // first day, YYYY-MM-DD
   endDate: string; // last day, YYYY-MM-DD (same as date for a one-day trip)
   status: BookingStatus;
@@ -73,22 +71,17 @@ export interface Booking {
   activity: BookingActivity[]; // oldest first
 }
 
-// A bus in the fleet (website: fleet list and /booking/[busId] page).
-export interface Bus {
-  id: string; // used in the website URL, e.g. /booking/dude
+// A bus as stored by the Express API (/api/buses). Image is hosted on Cloudinary.
+export type BusStatus = 'ACTIVE' | 'MAINTENANCE';
+export interface ApiBus {
+  id: string;
   name: string;
-  type: BusType;
-  pricePerKm: number;
-  tag?: string;
-  description: string;
-  amenities: Amenity[];
-  images: string[]; // first is the main photo
-  imagePosition: string; // object-position used when the main photo is cropped
-  status: 'ACTIVE' | 'MAINTENANCE';
-  seats: number;
+  busType: BusType;
+  status: BusStatus;
   registrationNumber: string;
-  driverName?: string;
-  driverPhone?: string;
+  imageUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // Home page "Our fleet" cards.
@@ -143,9 +136,9 @@ export interface AdminUser {
 
 export interface AdminData {
   admin: AdminUser;
-  buses: Bus[];
+  buses: ApiBus[]; // loaded from the API, not saved in the browser
   busTypes: BusTypeCard[];
-  bookings: Booking[];
+  bookings: Booking[]; // loaded from the API, not saved in the browser
   faqs: Faq[];
   settings: SiteSettings;
 }

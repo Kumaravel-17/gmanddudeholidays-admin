@@ -17,26 +17,22 @@ import {
   Phone,
   Plus,
   RefreshCw,
+  SearchX,
   Route as RouteIcon,
   Trash2,
-  Users,
 } from 'lucide-react';
 import {
-  addActivity,
   datesOverlap,
-  describeChanges,
   digits,
   formatDate,
   formatDateRange,
   formatDateTime,
   inr,
-  newId,
-  nowLocal,
-  objectPosition,
   tripDays,
   useStore,
 } from '../../lib/store';
-import { ActivityKind, Booking, BOOKING_STATUSES, BookingStatus, Bus as BusInfo, PAYMENT_STATUSES, PaymentStatus } from '../../lib/types';
+import { ActivityKind, Booking, BOOKING_STATUSES, BookingStatus, ApiBus as BusInfo, PAYMENT_STATUSES, PaymentStatus } from '../../lib/types';
+import { addBookingNote, createBooking, deleteBooking, updateBooking } from '../../lib/bookings';
 import { AddButton, Badge, Card, confirmDelete, Empty, Field, FormModal, Modal, PageHeader, SearchBox } from '../ui';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -45,11 +41,9 @@ const blank = (busId: string): Booking => ({
   id: '',
   customerName: '',
   phone: '',
-  email: '',
   busId,
   from: '',
   to: '',
-  passengers: 1,
   date: today(),
   endDate: today(),
   status: 'CONFIRMED', // the admin is taking the booking directly, so it's confirmed unless changed
@@ -58,26 +52,43 @@ const blank = (busId: string): Booking => ({
   activity: [],
 });
 
-// Shared by the list and the details page: every change goes through here so it lands in the activity log.
+// Shared by the list and the details page. Every change goes to the API, which also writes the activity log.
+// save() resolves to the saved booking's id, or throws with the API's message (e.g. a date clash).
 function useBookingActions() {
   const { data, upsert, remove } = useStore();
   const busName = (id: string) => data.buses.find((b) => b.id === id)?.name ?? id;
-  const by = data.admin.name;
 
-  const save = (next: Booking) => {
-    if (!next.id) {
-      const id = newId('BK');
-      upsert('bookings', addActivity({ ...next, id, createdAt: nowLocal(), activity: [] }, [{ kind: 'CREATED', text: 'Booking created by admin' }], by));
-      return id;
-    }
-    const prev = data.bookings.find((b) => b.id === next.id);
-    upsert('bookings', prev ? addActivity(next, describeChanges(prev, next, busName), by) : next);
-    return next.id;
+  const save = async (next: Booking): Promise<string> => {
+    const r = next.id ? await updateBooking(next.id, next) : await createBooking(next);
+    if (!r.ok) throw new Error(r.error);
+    upsert('bookings', r.data);
+    return r.data.id;
   };
 
-  const addNote = (b: Booking, text: string) => upsert('bookings', addActivity(b, [{ kind: 'NOTE', text }], by));
+  // For one-click changes (status, payment): show errors as an alert instead of throwing.
+  const quickSave = async (next: Booking) => {
+    try {
+      await save(next);
+    } catch (e) {
+      window.alert((e as Error).message);
+    }
+  };
 
-  return { save, addNote, remove: (id: string) => remove('bookings', id), busName };
+  const addNote = async (b: Booking, text: string) => {
+    const r = await addBookingNote(b.id, text);
+    if (r.ok) upsert('bookings', r.data);
+    else window.alert(r.error);
+    return r.ok;
+  };
+
+  const removeBooking = async (id: string) => {
+    const r = await deleteBooking(id);
+    if (r.ok) remove('bookings', id);
+    else window.alert(r.error);
+    return r.ok;
+  };
+
+  return { save, quickSave, addNote, remove: removeBooking, busName };
 }
 
 // sub: "" → pick a bus, "list" → table of all bookings, "bus/<id>" → that bus's calendar, anything else → a booking id.
@@ -184,53 +195,130 @@ function BusPicker({ open }: { open: (busId: string) => void }) {
   const days = useMemo(() => nextDays(CALENDAR_DAYS).map(localDate), []);
   const todayIso = days[0];
 
-  if (data.buses.length === 0) return <Empty text="No buses yet. Add one under Fleet." />;
+  if (data.buses.length === 0)
+    return (
+      <Card>
+        <Empty icon={Bus} title="No buses yet" text="Add your buses under Fleet. Each bus then gets its own 30-day booking calendar here." />
+      </Card>
+    );
 
   return (
-    <div className="bus-grid">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] gap-4 sm:gap-5">
       {data.buses.map((bus) => {
-        const taken = days.filter((d) => bookingOn(data.bookings, bus.id, d)).length;
+        const states = days.map((d) => dayState(bookingOn(data.bookings, bus.id, d)));
+        const taken = states.filter((st) => st !== 'free').length;
         const todayBooking = bookingOn(data.bookings, bus.id, todayIso);
+        const today = dayState(todayBooking);
         const next = data.bookings
           .filter((b) => b.busId === bus.id && b.status !== 'CANCELLED' && (b.endDate || b.date) >= todayIso)
           .sort((a, b) => a.date.localeCompare(b.date))[0];
+        const maintenance = bus.status === 'MAINTENANCE';
+
         return (
-          <button key={bus.id} type="button" className="bus-card pick-card" onClick={() => open(bus.id)}>
-            <div className="bus-photo">
-              {bus.images[0] ? (
+          <button
+            key={bus.id}
+            type="button"
+            onClick={() => open(bus.id)}
+            className="group flex flex-col overflow-hidden rounded-3xl border border-zinc-100 bg-white text-left shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_rgba(0,0,0,0.05)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_24px_48px_-16px_rgba(244,121,32,0.35)] focus-visible:ring-4 focus-visible:ring-brand-200 focus-visible:outline-none cursor-pointer"
+          >
+            {/* Photo with name over it */}
+            <div className="relative aspect-[4/3.4] overflow-hidden bg-brand-50">
+              {bus.imageUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={bus.images[0]} alt={bus.name} style={{ objectPosition: objectPosition(bus.imagePosition) }} />
+                <img
+                  src={bus.imageUrl}
+                  alt={bus.name}
+                  className="size-full object-cover object-[center_60%] transition-transform duration-500 group-hover:scale-105"
+                />
               ) : (
-                <span>No photo</span>
+                <span className="grid size-full place-items-center text-brand-500">
+                  <Bus size={40} />
+                </span>
               )}
-              <span className={`pick-today pick-today-${dayState(todayBooking)}`}>
-                {todayBooking ? `${todayBooking.status === 'PENDING' ? 'Pending' : 'Booked'} today` : 'Free today'}
+              <span className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent" />
+
+              <span
+                className={`absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-bold text-white shadow-md backdrop-blur ${
+                  today === 'free' ? 'bg-green-600/90' : today === 'pending' ? 'bg-amber-500/95' : 'bg-brand-500/95'
+                }`}
+              >
+                <span className="size-1.5 rounded-full bg-white" />
+                {today === 'free' ? 'Free today' : today === 'pending' ? 'Pending today' : 'Booked today'}
+              </span>
+              {maintenance && (
+                <span className="absolute top-3 right-3 rounded-full bg-white/95 px-2.5 py-1 text-[0.7rem] font-bold text-red-600 shadow-md">Maintenance</span>
+              )}
+
+              <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-4 text-white">
+                <span className="min-w-0">
+                  <span className="block truncate text-xl font-bold tracking-tight">{bus.name}</span>
+                  <span className="block truncate text-xs text-white/80">{bus.busType}</span>
+                </span>
+                <span className="shrink-0 rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold backdrop-blur">{bus.registrationNumber}</span>
               </span>
             </div>
-            <div className="bus-body">
-              <div className="bus-title">
-                <div>
-                  <h3>{bus.name}</h3>
-                  <div className="muted">
-                    {bus.type} · {bus.seats} {bus.type === 'AC Sleeper' ? 'berths' : 'seats'}
-                  </div>
+
+            {/* Next 7 days as day chips, with the 30-day count above */}
+            <div className="flex flex-1 flex-col gap-3 p-4">
+              <div>
+                <div className="mb-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold tracking-wide text-zinc-500 uppercase">Next 7 days</span>
+                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[0.7rem] text-zinc-600">
+                    30 days: <b className="text-zinc-900">{taken}</b> booked · <b className="text-green-700">{CALENDAR_DAYS - taken}</b> free
+                  </span>
                 </div>
-                {bus.status === 'MAINTENANCE' && <Badge value={bus.status} />}
+                <div className="grid grid-cols-7 divide-x divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200">
+                  {states.slice(0, 7).map((st, i) => {
+                    const d = new Date(`${days[i]}T00:00`);
+                    const tone =
+                      st === 'booked'
+                        ? 'bg-brand-500 text-white'
+                        : st === 'pending'
+                          ? 'bg-amber-50 text-amber-800'
+                          : i === 0
+                            ? 'bg-brand-50 text-brand-600'
+                            : 'bg-white text-zinc-800';
+                    const dot = st === 'booked' ? 'bg-white' : st === 'pending' ? 'bg-amber-500' : 'bg-green-500';
+                    return (
+                      <span key={days[i]} className={`flex flex-col items-center gap-1 py-2 ${tone}`}>
+                        <span className={`text-[0.58rem] font-semibold tracking-wide uppercase ${st === 'booked' ? 'text-white/80' : i === 0 ? 'text-brand-500' : 'text-zinc-400'}`}>
+                          {i === 0 ? 'Today' : WEEKDAYS[d.getDay()]}
+                        </span>
+                        <span className="text-[0.95rem] leading-none font-bold">{d.getDate()}</span>
+                        <span className={`size-1.5 rounded-full ${dot}`} />
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="mt-2 flex gap-3 text-[0.65rem] text-zinc-500">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-1.5 rounded-full bg-green-500" /> Free
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-1.5 rounded-full bg-brand-500" /> Booked
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-1.5 rounded-full bg-amber-500" /> Pending
+                  </span>
+                </div>
               </div>
-              <div className="pick-occupancy">
-                <div className="pick-occupancy-label">
-                  <span>Next {CALENDAR_DAYS} days</span>
-                  <strong>
-                    {taken} booked · {CALENDAR_DAYS - taken} free
-                  </strong>
-                </div>
-                <div className="pay-track">
-                  <span className="pick-track-fill" style={{ width: `${(taken / CALENDAR_DAYS) * 100}%` }} />
-                </div>
-              </div>
-              <div className="pick-footer">
-                <span className="muted">{next ? `Next: ${formatDateRange(next)} · ${next.customerName}` : 'No upcoming bookings'}</span>
-                <ArrowRight size={16} className="row-link-arrow" />
+
+              <div className="mt-auto flex items-center justify-between gap-2 border-t border-zinc-100 pt-3">
+                <span className="min-w-0 text-xs">
+                  {next ? (
+                    <>
+                      <span className="block text-zinc-400">Next trip</span>
+                      <span className="block truncate font-semibold text-zinc-800">
+                        {formatDateRange(next)} · {next.customerName}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-zinc-400">No upcoming bookings</span>
+                  )}
+                </span>
+                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-brand-50 text-brand-500 transition-colors group-hover:bg-brand-500 group-hover:text-white">
+                  <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" />
+                </span>
               </div>
             </div>
           </button>
@@ -294,9 +382,9 @@ function BusCalendar({ bus, goTo, openBooking }: { bus: BusInfo; goTo: (view: st
             className={`bus-chip ${b.id === bus.id ? 'active' : ''}`}
             onClick={() => goTo(`bookings/bus/${b.id}`)}
           >
-            {b.images[0] && (
+            {b.imageUrl && (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={b.images[0]} alt="" />
+              <img src={b.imageUrl} alt="" />
             )}
             <span>{b.name}</span>
           </button>
@@ -307,8 +395,7 @@ function BusCalendar({ bus, goTo, openBooking }: { bus: BusInfo; goTo: (view: st
         <div>
           <h1>{bus.name}</h1>
           <p>
-            {bus.type} · {bus.seats} {bus.type === 'AC Sleeper' ? 'berths' : 'seats'} · {inr(bus.pricePerKm)}/km
-            {bus.registrationNumber && ` · ${bus.registrationNumber}`}
+            {bus.busType} · {bus.registrationNumber}
           </p>
         </div>
         <div className="cal-stats" title={`Days in ${monthLabel}`}>
@@ -374,7 +461,7 @@ function BusCalendar({ bus, goTo, openBooking }: { bus: BusInfo; goTo: (view: st
                 onClick={() =>
                   c.booking
                     ? setSelected(c.booking)
-                    : setCreating({ ...blank(bus.id), date: c.iso, endDate: c.iso, passengers: 1 })
+                    : setCreating({ ...blank(bus.id), date: c.iso, endDate: c.iso })
                 }
               >
                 <span className="cal-day-num">{c.d.getDate()}</span>
@@ -405,7 +492,6 @@ function BusCalendar({ bus, goTo, openBooking }: { bus: BusInfo; goTo: (view: st
       {current && (
         <CustomerModal
           booking={current}
-          bus={bus}
           onClose={() => setSelected(null)}
           onOpen={() => openBooking(current.id)}
         />
@@ -415,8 +501,8 @@ function BusCalendar({ bus, goTo, openBooking }: { bus: BusInfo; goTo: (view: st
         <BookingForm
           initial={creating}
           onClose={() => setCreating(null)}
-          onSave={(b) => {
-            save(b);
+          onSave={async (b) => {
+            await save(b);
             setCreating(null);
           }}
         />
@@ -426,7 +512,7 @@ function BusCalendar({ bus, goTo, openBooking }: { bus: BusInfo; goTo: (view: st
 }
 
 // Quick look at who booked the day, without leaving the calendar.
-function CustomerModal({ booking: b, bus, onClose, onOpen }: { booking: Booking; bus: BusInfo; onClose: () => void; onOpen: () => void }) {
+function CustomerModal({ booking: b, onClose, onOpen }: { booking: Booking; onClose: () => void; onOpen: () => void }) {
   const paid = b.advancePaid ?? 0;
   const balance = Math.max(0, (b.totalAmount ?? 0) - paid);
   const days = tripDays(b);
@@ -464,8 +550,6 @@ function CustomerModal({ booking: b, bus, onClose, onOpen }: { booking: Booking;
         <dd>
           <a href={`tel:+${digits(b.phone)}`}>{b.phone}</a>
         </dd>
-        <dt>Email</dt>
-        <dd>{b.email ? <a href={`mailto:${b.email}`}>{b.email}</a> : '—'}</dd>
         <dt>
           <RouteIcon size={14} /> Trip
         </dt>
@@ -481,12 +565,6 @@ function CustomerModal({ booking: b, bus, onClose, onOpen }: { booking: Booking;
             {' '}
             · {days} day{days > 1 ? 's' : ''}
           </span>
-        </dd>
-        <dt>
-          <Users size={14} /> Passengers
-        </dt>
-        <dd>
-          {b.passengers} <span className="muted">of {bus.seats}</span>
         </dd>
         <dt>
           <CircleDollarSign size={14} /> Amount
@@ -508,7 +586,7 @@ function CustomerModal({ booking: b, bus, onClose, onOpen }: { booking: Booking;
 function BookingList({ open }: { open: (id: string) => void }) {
   const { data } = useStore();
   const { bookings, buses } = data;
-  const { save, busName } = useBookingActions();
+  const { save, quickSave, busName } = useBookingActions();
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<BookingStatus | 'ALL'>('ALL');
   const [busFilter, setBusFilter] = useState('ALL');
@@ -521,7 +599,7 @@ function BookingList({ open }: { open: (id: string) => void }) {
       .filter((b) => status === 'ALL' || b.status === status)
       .filter((b) => busFilter === 'ALL' || b.busId === busFilter)
       .filter((b) => !dateFilter || datesOverlap(b, { date: dateFilter, endDate: dateFilter }))
-      .filter((b) => !q || [b.id, b.customerName, b.phone, b.email, b.from, b.to].some((v) => v?.toLowerCase().includes(q)))
+      .filter((b) => !q || [b.id, b.customerName, b.phone, b.from, b.to].some((v) => v?.toLowerCase().includes(q)))
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [bookings, query, status, busFilter, dateFilter]);
 
@@ -558,7 +636,33 @@ function BookingList({ open }: { open: (id: string) => void }) {
 
       <Card className="card-flush">
         {filtered.length === 0 ? (
-          <Empty text="No bookings match these filters." />
+          bookings.length === 0 ? (
+            <Empty
+              icon={CalendarDays}
+              title="No bookings yet"
+              text={buses.length ? 'Bookings you take by phone or WhatsApp will show up here. Add the first one to get started.' : 'Add a bus under Fleet first, then you can take bookings for it.'}
+              action={buses.length ? <AddButton label="New booking" onClick={() => setEditing(blank(buses[0].id))} /> : undefined}
+            />
+          ) : (
+            <Empty
+              icon={SearchX}
+              title="No matching bookings"
+              text="Nothing matches your search and filters. Try a different name, bus, date or status."
+              action={
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    setQuery('');
+                    setStatus('ALL');
+                    setBusFilter('ALL');
+                    setDateFilter('');
+                  }}
+                >
+                  <RefreshCw size={15} /> Clear filters
+                </button>
+              }
+            />
+          )
         ) : (
           <div className="table-wrap">
             {/* On phones each row becomes a card; data-label names each value */}
@@ -588,7 +692,7 @@ function BookingList({ open }: { open: (id: string) => void }) {
                     <td data-label="Travel dates">
                       <div className="strong">{formatDateRange(b)}</div>
                       <div className="muted">
-                        {tripDays(b)} day{tripDays(b) > 1 ? 's' : ''} · {b.passengers} pax
+                        {tripDays(b)} day{tripDays(b) > 1 ? 's' : ''}
                       </div>
                     </td>
                     <td data-label="Bus / trip">
@@ -602,7 +706,7 @@ function BookingList({ open }: { open: (id: string) => void }) {
                       <Badge value={b.paymentStatus} label={`${b.paymentStatus.toLowerCase()}${b.advancePaid ? ` · ${inr(b.advancePaid)}` : ''}`} />
                     </td>
                     <td data-label="Status" onClick={(e) => e.stopPropagation()}>
-                      <StatusSelect booking={b} onChange={(s) => save({ ...b, status: s })} />
+                      <StatusSelect booking={b} onChange={(s) => quickSave({ ...b, status: s })} />
                     </td>
                     <td className="table-stack-arrow">
                       <div className="row-actions">
@@ -621,8 +725,8 @@ function BookingList({ open }: { open: (id: string) => void }) {
         <BookingForm
           initial={editing}
           onClose={() => setEditing(null)}
-          onSave={(b) => {
-            const id = save(b);
+          onSave={async (b) => {
+            const id = await save(b);
             setEditing(null);
             open(id);
           }}
@@ -660,7 +764,7 @@ const activityIcons: Record<ActivityKind, typeof Plus> = {
 
 function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () => void }) {
   const { data } = useStore();
-  const { save, addNote, remove, busName } = useBookingActions();
+  const { save, quickSave, addNote, remove, busName } = useBookingActions();
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState('');
   const [payment, setPayment] = useState('');
@@ -677,7 +781,7 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
     if (!amount || amount <= 0) return;
     const total = paid + amount;
     const paymentStatus: PaymentStatus = b.totalAmount && total >= b.totalAmount ? 'PAID' : 'ADVANCE';
-    save({ ...b, advancePaid: total, paymentStatus });
+    quickSave({ ...b, advancePaid: total, paymentStatus });
     setPayment('');
   };
 
@@ -717,7 +821,7 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
               <h2>
                 <RouteIcon size={18} /> Trip
               </h2>
-              <StatusSelect booking={b} onChange={(s) => save({ ...b, status: s })} />
+              <StatusSelect booking={b} onChange={(s) => quickSave({ ...b, status: s })} />
             </div>
             <div className="trip-hero">
               <div>
@@ -749,26 +853,10 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
                 {bus && (
                   <span className="muted">
                     {' '}
-                    · {bus.type} · {bus.registrationNumber}
+                    · {bus.busType} · {bus.registrationNumber}
                   </span>
                 )}
               </dd>
-              <dt>
-                <Users size={14} /> Passengers
-              </dt>
-              <dd>
-                {b.passengers}
-                {bus && <span className="muted"> of {bus.seats} seats</span>}
-              </dd>
-              {bus?.driverName && (
-                <>
-                  <dt>Driver</dt>
-                  <dd>
-                    {bus.driverName}
-                    {bus.driverPhone && <span className="muted"> · {bus.driverPhone}</span>}
-                  </dd>
-                </>
-              )}
             </dl>
             {b.notes && <div className="message-body">{b.notes}</div>}
           </Card>
@@ -784,8 +872,6 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
               <dd>
                 <a href={`tel:+${digits(b.phone)}`}>{b.phone}</a>
               </dd>
-              <dt>Email</dt>
-              <dd>{b.email ? <a href={`mailto:${b.email}`}>{b.email}</a> : '—'}</dd>
             </dl>
           </Card>
 
@@ -848,8 +934,7 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
             className="btn btn-danger"
             onClick={() => {
               if (!confirmDelete(`booking ${b.id}`)) return;
-              remove(b.id);
-              onBack();
+              remove(b.id).then((ok) => ok && onBack());
             }}
           >
             <Trash2 size={15} /> Delete booking
@@ -867,8 +952,7 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
             onSubmit={(e) => {
               e.preventDefault();
               if (!note.trim()) return;
-              addNote(b, note.trim());
-              setNote('');
+              addNote(b, note.trim()).then((ok) => ok && setNote(''));
             }}
           >
             <textarea
@@ -913,8 +997,8 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
         <BookingForm
           initial={b}
           onClose={() => setEditing(false)}
-          onSave={(next) => {
-            save(next);
+          onSave={async (next) => {
+            await save(next);
             setEditing(false);
           }}
         />
@@ -923,26 +1007,34 @@ function BookingDetails({ booking: b, onBack }: { booking: Booking; onBack: () =
   );
 }
 
-function BookingForm({ initial, onClose, onSave }: { initial: Booking; onClose: () => void; onSave: (b: Booking) => void }) {
+function BookingForm({ initial, onClose, onSave }: { initial: Booking; onClose: () => void; onSave: (b: Booking) => Promise<void> }) {
   const { data } = useStore();
   const [b, setB] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await onSave(b);
+    } catch (e) {
+      setError((e as Error).message);
+      setSaving(false);
+    }
+  };
   const set = <K extends keyof Booking>(k: K, v: Booking[K]) => setB((x) => ({ ...x, [k]: v }));
   const bus = data.buses.find((x) => x.id === b.busId);
   const clash = data.bookings.find((x) => x.id !== b.id && x.busId === b.busId && x.status !== 'CANCELLED' && datesOverlap(x, b));
 
   return (
-    <FormModal title={initial.id ? `Edit booking ${initial.id}` : 'New booking'} onClose={onClose} onSave={() => onSave(b)} wide>
+    <FormModal title={initial.id ? `Edit booking ${initial.id}` : 'New booking'} onClose={onClose} onSave={submit} saving={saving} wide>
+      {error && <div className="alert alert-error field-full">{error}</div>}
       <Field label="Customer name">
         <input className="input" required value={b.customerName} onChange={(e) => set('customerName', e.target.value)} />
       </Field>
       <Field label="Phone">
         <input className="input" required type="tel" value={b.phone} onChange={(e) => set('phone', e.target.value)} />
-      </Field>
-      <Field label="Email (optional)">
-        <input className="input" type="email" value={b.email ?? ''} onChange={(e) => set('email', e.target.value)} />
-      </Field>
-      <Field label="Passengers" hint={bus ? `${bus.name} has ${bus.seats} seats` : undefined}>
-        <input className="input" type="number" min={1} max={bus?.seats} required value={b.passengers} onChange={(e) => set('passengers', Number(e.target.value))} />
       </Field>
       <Field label="Pickup city">
         <input className="input" list="cities" required value={b.from} onChange={(e) => set('from', e.target.value)} />
@@ -959,7 +1051,7 @@ function BookingForm({ initial, onClose, onSave }: { initial: Booking; onClose: 
         <select className="input" required value={b.busId} onChange={(e) => set('busId', e.target.value)}>
           {data.buses.map((x) => (
             <option key={x.id} value={x.id}>
-              {x.name} — {x.type}
+              {x.name} — {x.busType}
               {x.status === 'MAINTENANCE' ? ' (maintenance)' : ''}
             </option>
           ))}

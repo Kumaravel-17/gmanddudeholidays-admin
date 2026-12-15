@@ -1,6 +1,8 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { listBookings } from './bookings';
+import { listBuses } from './buses';
 import { INITIAL_DATA } from './initialData';
 import { ActivityKind, AdminData, Booking, BookingActivity } from './types';
 
@@ -17,14 +19,8 @@ function migrate(saved: any): AdminData {
   delete settings.extraCities;
   delete settings.maxSeats;
 
-  const bookings = (saved.bookings ?? INITIAL_DATA.bookings).map((old: Booking & { slotId?: string }) => {
-    const b = { ...old, endDate: old.endDate || old.date };
-    delete b.slotId;
-    b.activity ??= [{ id: `${b.id}-A1`, at: b.createdAt, kind: 'CREATED', text: 'Booking created', by: '—' }];
-    return b;
-  });
-
-  const data = { ...INITIAL_DATA, ...saved, settings, bookings };
+  // Buses and bookings live in the API now; ignore any old browser copies.
+  const data = { ...INITIAL_DATA, ...saved, settings, buses: [], bookings: [] };
   delete data.routes;
   delete data.departures;
   delete data.daySlots;
@@ -32,8 +28,8 @@ function migrate(saved: any): AdminData {
   return data;
 }
 
-// There's no admin API for most of this data yet, so it's kept in the browser (localStorage).
-// Use Settings → "Export website data" to hand it to the website, or swap these calls for the API.
+// Buses and bookings come from the Express API (see lib/buses.ts, lib/bookings.ts).
+// The rest (site content, FAQs, settings) has no API yet, so it's kept in the browser (localStorage).
 const STORAGE_KEY = 'gmd-admin-data-v2';
 
 type CollectionKey = {
@@ -47,29 +43,56 @@ interface Store {
   upsert: <K extends CollectionKey>(key: K, item: AdminData[K][number]) => void;
   remove: (key: CollectionKey, id: string) => void;
   reset: () => void;
+  // API data (buses + bookings)
+  remoteError: string;
+  reloadRemote: () => Promise<void>;
 }
 
 const StoreContext = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [data, setDataState] = useState<AdminData>(INITIAL_DATA);
-  const [ready, setReady] = useState(false);
+  const [localReady, setLocalReady] = useState(false);
+  const [remoteReady, setRemoteReady] = useState(false);
+  const [remoteError, setRemoteError] = useState('');
+  const ready = localReady && remoteReady;
 
   // localStorage only exists in the browser, so it's read after hydration.
   useEffect(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (saved) setDataState(migrate(JSON.parse(saved)));
+      if (saved) setDataState((d) => ({ ...migrate(JSON.parse(saved)), buses: d.buses, bookings: d.bookings }));
     } catch {
       // Corrupt storage: fall back to the defaults.
     }
-    setReady(true);
+    setLocalReady(true);
+  }, []);
+
+  // Save everything except the API-owned lists.
+  useEffect(() => {
+    if (!localReady) return;
+    const { buses: _b, bookings: _k, ...local } = data; // eslint-disable-line @typescript-eslint/no-unused-vars
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(local));
+  }, [data, localReady]);
+
+  // Buses are public; bookings need a signed-in admin (signed out → empty list, no error).
+  const reloadRemote = useCallback(async () => {
+    const [buses, bookings] = await Promise.all([listBuses(), listBookings()]);
+    setDataState((d) => ({
+      ...d,
+      buses: buses.ok ? buses.data : d.buses,
+      bookings: bookings.ok ? bookings.data : bookings.unauthorized ? [] : d.bookings,
+    }));
+    const err = !buses.ok ? buses.error : !bookings.ok && !bookings.unauthorized ? bookings.error : '';
+    setRemoteError(err);
+    setRemoteReady(true);
   }, []);
 
   useEffect(() => {
-    if (ready) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }, [data, ready]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loading from the API on mount
+    reloadRemote();
+  }, [reloadRemote]);
 
   const setData = useCallback((updater: (d: AdminData) => AdminData) => setDataState(updater), []);
 
@@ -85,10 +108,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setDataState((d) => ({ ...d, [key]: (d[key] as { id: string }[]).filter((x) => x.id !== id) }));
   }, []);
 
-  const reset = useCallback(() => setDataState(INITIAL_DATA), []);
+  const reset = useCallback(() => setDataState((d) => ({ ...INITIAL_DATA, buses: d.buses, bookings: d.bookings })), []);
 
   return (
-    <StoreContext.Provider value={{ data, ready, setData, upsert, remove, reset }}>{children}</StoreContext.Provider>
+    <StoreContext.Provider value={{ data, ready, setData, upsert, remove, reset, remoteError, reloadRemote }}>{children}</StoreContext.Provider>
   );
 }
 
@@ -164,8 +187,7 @@ export function describeChanges(prev: Booking, next: Booking, busName: (id: stri
   if (prev.busId !== next.busId) out.push({ kind: 'TRIP', text: `Bus changed: ${busName(prev.busId)} → ${busName(next.busId)}` });
   if (prev.from !== next.from || prev.to !== next.to)
     out.push({ kind: 'TRIP', text: `Trip changed: ${prev.from} → ${prev.to} to ${next.from} → ${next.to}` });
-  if (prev.passengers !== next.passengers) out.push({ kind: 'TRIP', text: `Passengers: ${prev.passengers} → ${next.passengers}` });
-  if (prev.customerName !== next.customerName || prev.phone !== next.phone || (prev.email ?? '') !== (next.email ?? ''))
+  if (prev.customerName !== next.customerName || prev.phone !== next.phone)
     out.push({ kind: 'EDIT', text: 'Customer details updated' });
   if ((prev.notes ?? '') !== (next.notes ?? '')) out.push({ kind: 'EDIT', text: 'Booking notes updated' });
   return out;
@@ -235,14 +257,9 @@ export function websiteExport(d: AdminData) {
       .map((b) => ({
         id: b.id,
         name: b.name,
-        type: b.type,
-        images: b.images,
-        position: b.imagePosition,
-        ...(b.tag ? { tag: b.tag } : {}),
-        description: b.description,
-        amenities: b.amenities,
-        pricePerKm: b.pricePerKm,
-        seats: b.seats,
+        type: b.busType,
+        image: b.imageUrl,
+        registrationNumber: b.registrationNumber,
       })),
     // Days each bus is already taken, so the website can grey them out in its date picker.
     bookedDates: Object.fromEntries(

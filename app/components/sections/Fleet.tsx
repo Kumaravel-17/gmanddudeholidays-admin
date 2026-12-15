@@ -1,116 +1,101 @@
 'use client';
 
-import { useState } from 'react';
-import { Pencil, Trash2, Users } from 'lucide-react';
-import { inr, objectPosition, slugify, useStore } from '../../lib/store';
-import { AMENITIES, Bus, BUS_TYPES, BusType } from '../../lib/types';
-import { AddButton, Badge, CheckGroup, confirmDelete, Empty, Field, FormModal, ListEditor, PageHeader } from '../ui';
+import { useEffect, useState } from 'react';
+import { Bus as BusIcon, ImagePlus, Pencil, RefreshCw, Trash2 } from 'lucide-react';
+import { useStore } from '../../lib/store';
+import { createBus, deleteBus, setBusStatus, updateBus } from '../../lib/buses';
+import { ApiBus, BUS_TYPES, BusStatus, BusType } from '../../lib/types';
+import { AddButton, Badge, confirmDelete, Empty, Field, FormModal, PageHeader } from '../ui';
 
-const blank: Bus = {
-  id: '',
-  name: '',
-  type: 'AC Seater',
-  pricePerKm: 55,
-  tag: '',
-  description: '',
-  amenities: ['ac'],
-  images: [],
-  imagePosition: 'object-center',
-  status: 'ACTIVE',
-  seats: 40,
-  registrationNumber: '',
-  driverName: '',
-  driverPhone: '',
-};
-
-const amenityLabel = (id: string) => AMENITIES.find((a) => a.id === id)?.label ?? id;
+const MAX_IMAGE_MB = 5;
 
 export default function Fleet() {
-  const { data, upsert, remove } = useStore();
-  const [editing, setEditing] = useState<Bus | null>(null);
-  const [isNew, setIsNew] = useState(false);
+  // Buses come from the shared store (loaded from the API), so Bookings sees changes right away.
+  const { data, setData, remoteError, reloadRemote } = useStore();
+  const buses = data.buses;
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ApiBus | 'new' | null>(null);
+  const [retrying, setRetrying] = useState(false);
+
+  const setBuses = (fn: (list: ApiBus[]) => ApiBus[]) => setData((d) => ({ ...d, buses: fn(d.buses) }));
+  const replace = (bus: ApiBus) => setBuses((list) => list.map((b) => (b.id === bus.id ? bus : b)));
+  const load = async () => {
+    setRetrying(true);
+    await reloadRemote();
+    setRetrying(false);
+  };
+
+  const toggleStatus = async (bus: ApiBus) => {
+    setBusyId(bus.id);
+    const r = await setBusStatus(bus.id, bus.status === 'ACTIVE' ? 'MAINTENANCE' : 'ACTIVE');
+    setBusyId(null);
+    if (r.ok) replace(r.data);
+    else window.alert(r.error);
+  };
+
+  const remove = async (bus: ApiBus) => {
+    if (!confirmDelete(bus.name)) return;
+    setBusyId(bus.id);
+    const r = await deleteBus(bus.id);
+    setBusyId(null);
+    if (r.ok) setBuses((list) => list.filter((b) => b.id !== bus.id));
+    else window.alert(r.error);
+  };
 
   return (
     <>
       <PageHeader
         title="Fleet / Buses"
-        subtitle="Each active bus gets its own booking page on the website (/booking/<id>)."
+        subtitle="Buses are saved on the server; photos are stored on Cloudinary."
         action={
-          <AddButton
-            label="Add bus"
-            onClick={() => {
-              setIsNew(true);
-              setEditing(blank);
-            }}
-          />
+          <>
+            <button className="btn btn-ghost" onClick={load} disabled={retrying} title="Reload from server">
+              <RefreshCw size={15} className={retrying ? 'animate-spin' : ''} /> Refresh
+            </button>
+            <AddButton label="Add bus" onClick={() => setEditing('new')} />
+          </>
         }
       />
 
-      {data.buses.length === 0 ? (
-        <Empty text="No buses yet." />
+      {remoteError && buses.length === 0 ? (
+        <Empty icon={RefreshCw} title="Couldn't load buses" text="The API server didn't respond. Check that it's running, then try again." action={<button className="btn btn-ghost" onClick={load}><RefreshCw size={15} /> Retry</button>} />
+      ) : buses.length === 0 ? (
+        <Empty
+          icon={BusIcon}
+          title="No buses yet"
+          text="Add your first bus with its type, registration number and a photo. Active buses show on the website."
+          action={<AddButton label="Add bus" onClick={() => setEditing('new')} />}
+        />
       ) : (
         <div className="bus-grid">
-          {data.buses.map((bus) => (
-            <article key={bus.id} className="bus-card">
+          {buses.map((bus) => (
+            <article key={bus.id} className={`bus-card ${busyId === bus.id ? 'opacity-60' : ''}`}>
               <div className="bus-photo">
-                {bus.images[0] ? (
+                {bus.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={bus.images[0]} alt={bus.name} style={{ objectPosition: objectPosition(bus.imagePosition) }} />
+                  <img src={bus.imageUrl} alt={bus.name} />
                 ) : (
                   <span>No photo</span>
                 )}
-                {bus.tag && <span className="bus-tag">{bus.tag}</span>}
               </div>
               <div className="bus-body">
                 <div className="bus-title">
                   <div>
                     <h3>{bus.name}</h3>
                     <div className="muted">
-                      {bus.type} · {bus.registrationNumber || 'No reg. no.'}
+                      {bus.busType} · {bus.registrationNumber}
                     </div>
                   </div>
                   <Badge value={bus.status} />
                 </div>
-                <p className="bus-desc">{bus.description}</p>
-                <div className="bus-meta">
-                  <span>
-                    <Users size={14} /> {bus.seats} {bus.type === 'AC Sleeper' ? 'berths' : 'seats'}
-                  </span>
-                  <span className="strong">{inr(bus.pricePerKm)}/km</span>
-                </div>
-                <div className="chips">
-                  {bus.amenities.map((a) => (
-                    <span key={a} className="chip chip-soft">
-                      {amenityLabel(a)}
-                    </span>
-                  ))}
-                </div>
                 <div className="bus-actions">
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => upsert('buses', { ...bus, status: bus.status === 'ACTIVE' ? 'MAINTENANCE' : 'ACTIVE' })}
-                  >
+                  <button className="btn btn-ghost btn-sm" disabled={busyId === bus.id} onClick={() => toggleStatus(bus)}>
                     {bus.status === 'ACTIVE' ? 'Mark maintenance' : 'Mark active'}
                   </button>
-                  <button
-                    className="icon-btn"
-                    onClick={() => {
-                      setIsNew(false);
-                      setEditing(bus);
-                    }}
-                    title="Edit"
-                  >
+                  <button className="icon-btn" title="Edit" disabled={busyId === bus.id} onClick={() => setEditing(bus)}>
                     <Pencil size={15} />
                   </button>
-                  <button
-                    className="icon-btn icon-btn-danger"
-                    title="Delete"
-                    onClick={() => {
-                      const used = data.bookings.some((b) => b.busId === bus.id);
-                      if (used) return window.alert(`${bus.name} has bookings. Mark it as maintenance instead of deleting.`);
-                      if (confirmDelete(bus.name)) remove('buses', bus.id);
-                    }}
-                  >
+                  <button className="icon-btn icon-btn-danger" title="Delete" disabled={busyId === bus.id} onClick={() => remove(bus)}>
                     <Trash2 size={15} />
                   </button>
                 </div>
@@ -122,11 +107,10 @@ export default function Fleet() {
 
       {editing && (
         <BusForm
-          initial={editing}
-          isNew={isNew}
+          initial={editing === 'new' ? null : editing}
           onClose={() => setEditing(null)}
-          onSave={(bus) => {
-            upsert('buses', bus);
+          onSaved={(bus) => {
+            setBuses((list) => (list.some((b) => b.id === bus.id) ? list.map((b) => (b.id === bus.id ? bus : b)) : [...list, bus]));
             setEditing(null);
           }}
         />
@@ -135,67 +119,85 @@ export default function Fleet() {
   );
 }
 
-function BusForm({ initial, isNew, onClose, onSave }: { initial: Bus; isNew: boolean; onClose: () => void; onSave: (b: Bus) => void }) {
-  const { data } = useStore();
-  const [b, setB] = useState(initial);
-  const set = <K extends keyof Bus>(k: K, v: Bus[K]) => setB((x) => ({ ...x, [k]: v }));
-  const idTaken = isNew && data.buses.some((x) => x.id === b.id);
+function BusForm({ initial, onClose, onSaved }: { initial: ApiBus | null; onClose: () => void; onSaved: (b: ApiBus) => void }) {
+  const [name, setName] = useState(initial?.name ?? '');
+  const [busType, setBusType] = useState<BusType>(initial?.busType ?? 'AC Seater');
+  const [status, setStatus] = useState<BusStatus>(initial?.status ?? 'ACTIVE');
+  const [reg, setReg] = useState(initial?.registrationNumber ?? '');
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(initial?.imageUrl ?? null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  // Free the temporary preview URL when it changes or the form closes.
+  useEffect(() => () => {
+    if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview);
+  }, [preview]);
+
+  const pickFile = (f: File | undefined) => {
+    setError('');
+    if (!f) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) return setError('Only JPG, PNG or WEBP images are allowed.');
+    if (f.size > MAX_IMAGE_MB * 1024 * 1024) return setError(`Image must be smaller than ${MAX_IMAGE_MB}MB.`);
+    setFile(f);
+    setPreview(URL.createObjectURL(f));
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError('');
+    const fd = new FormData();
+    fd.set('name', name.trim());
+    fd.set('busType', busType);
+    fd.set('status', status);
+    fd.set('registrationNumber', reg.trim());
+    if (file) fd.set('image', file);
+
+    const r = initial ? await updateBus(initial.id, fd) : await createBus(fd);
+    setSaving(false);
+    if (r.ok) onSaved(r.data);
+    else setError(r.error);
+  };
 
   return (
-    <FormModal title={isNew ? 'Add bus' : `Edit ${initial.name}`} onClose={onClose} onSave={() => !idTaken && onSave(b)} wide>
+    <FormModal title={initial ? `Edit ${initial.name}` : 'Add bus'} onClose={onClose} onSave={save} saving={saving} wide>
+      {error && <div className="alert alert-error field-full">{error}</div>}
       <Field label="Bus name">
-        <input
-          className="input"
-          required
-          value={b.name}
-          onChange={(e) => setB((x) => ({ ...x, name: e.target.value, id: isNew ? slugify(e.target.value) : x.id }))}
-        />
-      </Field>
-      <Field label="Page URL id" hint={idTaken ? 'Another bus already uses this id.' : `Website: /booking/${b.id || '…'}`}>
-        <input className="input" required pattern="[a-z0-9-]+" disabled={!isNew} value={b.id} onChange={(e) => set('id', slugify(e.target.value))} />
+        <input className="input" required value={name} onChange={(e) => setName(e.target.value)} />
       </Field>
       <Field label="Bus type">
-        <select className="input" value={b.type} onChange={(e) => set('type', e.target.value as BusType)}>
+        <select className="input" value={busType} onChange={(e) => setBusType(e.target.value as BusType)}>
           {BUS_TYPES.map((t) => (
             <option key={t}>{t}</option>
           ))}
         </select>
       </Field>
       <Field label="Status">
-        <select className="input" value={b.status} onChange={(e) => set('status', e.target.value as Bus['status'])}>
+        <select className="input" value={status} onChange={(e) => setStatus(e.target.value as BusStatus)}>
           <option value="ACTIVE">Active (shown on website)</option>
           <option value="MAINTENANCE">Maintenance (hidden)</option>
         </select>
       </Field>
-      <Field label="Hire price per km (₹)">
-        <input className="input" type="number" min={0} required value={b.pricePerKm} onChange={(e) => set('pricePerKm', Number(e.target.value))} />
-      </Field>
-      <Field label="Seats / berths">
-        <input className="input" type="number" min={1} required value={b.seats} onChange={(e) => set('seats', Number(e.target.value))} />
-      </Field>
       <Field label="Registration number">
-        <input className="input" value={b.registrationNumber} onChange={(e) => set('registrationNumber', e.target.value.toUpperCase())} placeholder="TN 00 AA 0000" />
+        <input className="input" required value={reg} onChange={(e) => setReg(e.target.value.toUpperCase())} placeholder="TN 00 AA 0000" />
       </Field>
-      <Field label="Badge / tag (optional)" hint="e.g. Most Popular">
-        <input className="input" value={b.tag ?? ''} onChange={(e) => set('tag', e.target.value)} />
-      </Field>
-      <Field label="Driver name (internal)">
-        <input className="input" value={b.driverName ?? ''} onChange={(e) => set('driverName', e.target.value)} />
-      </Field>
-      <Field label="Driver phone (internal)">
-        <input className="input" type="tel" value={b.driverPhone ?? ''} onChange={(e) => set('driverPhone', e.target.value)} />
-      </Field>
-      <Field label="Description" full>
-        <textarea className="input" rows={3} required value={b.description} onChange={(e) => set('description', e.target.value)} />
-      </Field>
-      <Field label="Amenities" full>
-        <CheckGroup options={AMENITIES} values={b.amenities} onChange={(v) => set('amenities', v)} />
-      </Field>
-      <Field label="Photos" full hint="Image paths or URLs, e.g. /images/fleet/bus5.jpeg. The first is the main photo; more show as a gallery.">
-        <ListEditor values={b.images} onChange={(v) => set('images', v)} placeholder="/images/fleet/…" />
-      </Field>
-      <Field label="Main photo crop position" full hint="Tailwind object-position class, e.g. object-[30%_center], keeps the bus in frame.">
-        <input className="input" value={b.imagePosition} onChange={(e) => set('imagePosition', e.target.value)} />
+      <Field label="Photo" full hint={`JPG, PNG or WEBP, up to ${MAX_IMAGE_MB}MB. ${initial ? 'Choosing a new photo replaces the old one.' : ''}`}>
+        <span className="flex items-center gap-4">
+          <span className="grid size-24 shrink-0 place-items-center overflow-hidden rounded-xl border border-dashed border-brand-300 bg-brand-50 text-brand-500">
+            {preview ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={preview} alt="" className="size-full object-cover" />
+            ) : (
+              <ImagePlus size={26} />
+            )}
+          </span>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:font-semibold file:text-brand-600 hover:file:bg-brand-100"
+            onChange={(e) => pickFile(e.target.files?.[0])}
+          />
+        </span>
       </Field>
     </FormModal>
   );
